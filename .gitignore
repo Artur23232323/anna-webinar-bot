@@ -216,3 +216,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local bot database & generated consent PDFs
+*.db
+*.db-shm
+*.db-wal
+data/
+

@@ -1,2 +1,8 @@
-aiogram
-python-dotenv
+aiogram==3.15.0
+python-dotenv>=1.0.1
+pydantic>=2.9.0
+pydantic-settings>=2.6.0
+SQLAlchemy>=2.0.36
+aiosqlite>=0.20.0
+reportlab>=4.0.0
+pytest>=8.0.0
