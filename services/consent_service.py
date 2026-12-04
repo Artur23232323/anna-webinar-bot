@@ -9,10 +9,15 @@ import asyncio
 import hashlib
 import html
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
+
+try:
+    MSK_TZ = ZoneInfo("Europe/Moscow")
+except Exception:
+    MSK_TZ = timezone(timedelta(hours=3))
 
 from aiogram import Bot
 from aiogram.types import FSInputFile
@@ -223,7 +228,7 @@ def generate_consent_pdf(
 
     if signed:
         sign_dt = signed_at or datetime.now(timezone.utc)
-        sign_msk = sign_dt.astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y в %H:%M:%S")
+        sign_msk = sign_dt.astimezone(MSK_TZ).strftime("%d.%m.%Y в %H:%M:%S")
         sig_hash = compute_signature_hash(telegram_id or 0, full_name or "Пользователь", sign_dt)
         op_stamp_line = f"{op_title}" + (f" ({html.escape(op_details_raw)})" if op_details_raw else "")
 
@@ -328,7 +333,7 @@ async def deliver_signed_consent(
         )
 
         sig_hash = compute_signature_hash(telegram_id, full_name or "Пользователь", signed_at)
-        sign_msk = signed_at.astimezone(ZoneInfo("Europe/Moscow")).strftime("%d.%m.%Y в %H:%M:%S")
+        sign_msk = signed_at.astimezone(MSK_TZ).strftime("%d.%m.%Y в %H:%M:%S")
 
         await mark_consent_signed(
             user_id=telegram_id,
