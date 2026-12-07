@@ -74,6 +74,28 @@ def test_texts_have_no_vy_or_call_mentions():
     assert "@proany" in course_texts.FINAL_COURSE_TEXT
     assert course_texts.COURSE_TASKS[2]["motivation_text"] is None
 
+    # Проверка новых текстов и жирных выделений в заданиях 1-3
+    expected_bold = [
+        "<b>Задание 1. Твоя самопрезентация</b>",
+        "<b>Кто ты?</b>",
+        "<b>С каким запросом к тебе приходят?</b>",
+        "<b>Почему выбирают тебя?</b>",
+        "<b>Твои сильные стороны?</b>",
+        "<b>Задание 2. Описание твоего продукта</b>",
+        "<b>Что конкретно ты делаешь?</b>",
+        "<b>Для кого это?</b>",
+        "<b>Какой результат получает клиент?</b>",
+        "<b>Чем ты отличаешься от конкурентов?</b>",
+        "<b>Задание 3. Продажа разным типам клиентов</b>",
+        "<b>Клиент с проблемой</b>",
+        "<b>Клиент-амбициозник</b>",
+        "<b>Клиент-логик</b>",
+        "<b>Клиент-эмоционал</b>",
+    ]
+    tasks_combined = "\n".join(t["text"] for t in course_texts.COURSE_TASKS)
+    for snippet in expected_bold:
+        assert snippet in tasks_combined, f"Не найден ожидаемый жирный фрагмент: {snippet}"
+
 
 def test_legacy_db_migration_preserves_users(tmp_path, monkeypatch):
     data_dir = tmp_path / "legacy_data"
