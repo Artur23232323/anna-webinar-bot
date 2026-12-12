@@ -20,6 +20,7 @@ from handlers.course import (
     cb_start_course,
     cb_submit_homework,
     cmd_start,
+    fallback_message_handler,
     receive_difficulties,
     receive_homework,
 )
@@ -138,7 +139,7 @@ def test_full_funnel_and_persistent_fsm(isolated_bot_db):
         bot.send_document = AsyncMock()
         bot.edit_message_text = AsyncMock()
 
-        tg_user = MagicMock(id=777111, username="student", full_name="Иван Смирнов", first_name="Иван")
+        tg_user = MagicMock(id=777111, is_bot=False, username="student", full_name="Иван Смирнов", first_name="Иван")
         key = StorageKey(bot_id=1, chat_id=777111, user_id=777111)
 
         from aiogram.fsm.context import FSMContext
@@ -164,20 +165,41 @@ def test_full_funnel_and_persistent_fsm(isolated_bot_db):
         assert (await get_user(777111)).consent_given is True
         assert bot.send_document.await_args_list[0].kwargs["chat_id"] == 777111
 
-        # 3. Прохождение заданий 1 -> 2 -> 3
+        # 3. Запуск задания 1 сразу включает приём ДЗ без кнопки «Сдать ДЗ»
+        cb_go = MagicMock(data="start_course", from_user=tg_user, answer=AsyncMock())
+        cb_go.message = MagicMock(
+            delete=AsyncMock(),
+            answer=AsyncMock(return_value=MagicMock(message_id=101)),
+        )
+        await cb_start_course(cb_go, state=state)
+        assert await state.get_state() == CourseStates.waiting_homework.state
+        prompt_markup = cb_go.message.answer.await_args_list[-1].kwargs["reply_markup"]
+        prompt_callbacks = [b.callback_data for row in prompt_markup.inline_keyboard for b in row]
+        assert "submit_homework" not in prompt_callbacks
+
+        # Прохождение заданий 1 -> 2 -> 3
         for task_num in (1, 2, 3):
-            cb_sub = MagicMock(data="submit_homework", from_user=tg_user, answer=AsyncMock())
-            cb_sub.message = MagicMock(message_id=100 + task_num, edit_text=AsyncMock())
-            await cb_submit_homework(cb_sub, state=state)
             assert await state.get_state() == CourseStates.waiting_homework.state
 
             # Проверка персистентности FSM в новом экземпляре storage
             fresh_storage = SQLiteFSMStorage()
             assert await fresh_storage.get_state(key) == CourseStates.waiting_homework.state
 
-            msg_hw = MagicMock(from_user=tg_user, text=f"Ответ на задание {task_num}")
+            # Для задания 1 проверяем длинный ответ > 4500 символов
+            hw_text = (
+                f"Ответ на задание {task_num} <тест & длинный текст>. " + ("Абзац эссе про работу. " * 220)
+                if task_num == 1
+                else f"Ответ на задание {task_num}"
+            )
+            msg_hw = MagicMock(from_user=tg_user, text=hw_text)
             msg_hw.answer = AsyncMock(return_value=MagicMock(message_id=200 + task_num))
             await receive_homework(msg_hw, state=state, bot=bot)
+
+            if task_num == 1:
+                # Ни одно сообщение админу не превышает лимит Telegram 4096 символов
+                admin_calls = [c.kwargs["text"] for c in bot.send_message.await_args_list]
+                assert all(len(t) <= 4096 for t in admin_calls)
+                assert any("(часть 2)" in t for t in admin_calls)
 
             if task_num < 3:
                 # Даже при уходе в главное меню прогресс не зависает
@@ -188,11 +210,16 @@ def test_full_funnel_and_persistent_fsm(isolated_bot_db):
                 assert markup.inline_keyboard[0][0].callback_data == "next_task"
 
                 cb_next = MagicMock(data="next_task", from_user=tg_user, answer=AsyncMock())
-                cb_next.message = MagicMock(delete=AsyncMock(), answer=AsyncMock())
+                cb_next.message = MagicMock(
+                    delete=AsyncMock(),
+                    answer=AsyncMock(return_value=MagicMock(message_id=300 + task_num)),
+                )
                 await cb_next_task(cb_next, state=state, bot=bot)
                 # Уведомление админу содержит именно завершённый task_num
                 admin_txt = bot.send_message.await_args_list[-1].kwargs["text"]
                 assert f"завершил задание {task_num} из 3" in admin_txt
+                # Следующее задание сразу ждёт ДЗ в FSM
+                assert await state.get_state() == CourseStates.waiting_homework.state
 
         # 4. После 3-го ДЗ бот ждёт ответ о трудностях
         assert (await get_user_progress(777111))[1] == "awaiting_difficulties"
@@ -231,5 +258,22 @@ def test_full_funnel_and_persistent_fsm(isolated_bot_db):
         await cb_confirm_reset(cb_res, state=state)
         assert (await get_user_progress(777111))[0:2] == (1, "active")
         assert (await get_user(777111)).consent_given is True
+
+        # 8. Проверка fallback-обработчика: бот принимает ДЗ и 2-ю часть длинного текста даже без FSM
+        await state.clear()
+        msg_fb_photo = MagicMock(from_user=tg_user, text=None)
+        msg_fb_photo.answer = AsyncMock()
+        await fallback_message_handler(msg_fb_photo, state=state, bot=bot)
+        assert "только текстом" in msg_fb_photo.answer.await_args.args[0]
+
+        msg_fb_hw = MagicMock(from_user=tg_user, text="Ответ отправленный напрямую без кнопки")
+        msg_fb_hw.answer = AsyncMock()
+        await fallback_message_handler(msg_fb_hw, state=state, bot=bot)
+        assert (await get_user_progress(777111))[2] is True  # pending_advance=True
+
+        msg_fb_part2 = MagicMock(from_user=tg_user, text="Вторая часть длинного эссе")
+        msg_fb_part2.answer = AsyncMock()
+        await fallback_message_handler(msg_fb_part2, state=state, bot=bot)
+        assert "Дополнение отправлено Анне" in msg_fb_part2.answer.await_args_list[0].args[0]
 
     asyncio.run(_run())
